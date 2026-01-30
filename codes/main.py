@@ -14,9 +14,11 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")   # OpenBLAS
 os.environ.setdefault("MKL_NUM_THREADS", "1")        # Intel MKL
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")    # NumExpr
 os.environ.setdefault("JULIA_NUM_THREADS", "1")      # Julia (for PySR)
+os.environ.setdefault("JAX_PLATFORMS", "cpu")       # JAX CPU only (prevents GPU/CUDA init in multiprocessing)
 
-DATASETS = [
-    "1096_FacultySalaries.npy",
+# This batch of datasets with small number of samples and features
+DATASETS = [   
+    # "1096_FacultySalaries.npy",
     # "192_vineyard.npy",
     # "228_elusage.npy",
     # "542_pollution.npy",
@@ -25,7 +27,6 @@ DATASETS = [
     # "229_pwLinear.npy",
     # "561_cpu.npy",
     # "712_chscase_geyser1.npy",
-    # "505_tecator.npy",
     # "605_fri_c2_250_25.npy",
     # "519_vinnie.npy",
     # "556_analcatdata_apnea2.npy",
@@ -36,24 +37,25 @@ DATASETS = [
     # "589_fri_c2_1000_25.npy",
     # "1028_SWD.npy",
     # "227_cpu_small.npy",
+    # "505_tecator.npy",
 ]
 
 # KDE bandwidth parameters to test
 BANDWIDTHS = [0.3]
 
 # Experimental parameters
-NUM_RUNS = 2          # Number of repeated runs for each dataset
-USE_CV = False        # True: use K-fold CV; False: single holdout split
-N_SPLITS = 3          # Number of CV folds (ignored if USE_CV=False)
+NUM_RUNS = 30          # Number of repeated runs for each dataset
+USE_VALIDATION = True  # True: Inside region → 80% Train, 20% Validation; False: Inside region → 100% Train
+# Run range controls (inclusive start, inclusive end). Set END to None to use NUM_RUNS.
+DEFAULT_START_RUN = 1
+DEFAULT_END_RUN: int | None = 30
 
 # Paths
-# DATA_DIR = Path("/home/fitria_w/hybrid_2/datasets")
-# OUT_ROOT = Path("/home/fitria_w/hybrid_2/results/outputs-IA")
-DATA_DIR = Path("../../datasets")
-OUT_ROOT = Path("../../results/outputs-IA")
+DATA_DIR = Path("datasets")
+OUT_ROOT = Path("results")
 
 
-def run_one_dataset(dataset_filename: str) -> str:
+def run_one_dataset(dataset_filename: str, start_run: int = 1, end_run: int | None = None) -> str:
     """Process a single dataset through KDE analysis and model evaluation"""
     os.environ.setdefault("MPLBACKEND", "Agg")
     os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -61,6 +63,8 @@ def run_one_dataset(dataset_filename: str) -> str:
     os.environ.setdefault("MKL_NUM_THREADS", "1")
     os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
     os.environ.setdefault("JULIA_NUM_THREADS", "1")
+    # Configure JAX to use CPU only to avoid GPU/CUDA initialisation problems in multiprocessing
+    os.environ.setdefault("JAX_PLATFORMS", "cpu")
 
     from kde_analysis import kde_analysis
     from m1_evaluation import evaluate_models
@@ -76,7 +80,7 @@ def run_one_dataset(dataset_filename: str) -> str:
     with open(log_path, "a", buffering=1) as log:
         log.write(f"START: {dataset_name}\n")
 
-    # KDE-based region separation
+    # KDE-based region separation (NaN handling: removes rows with any NaN values)
     kde_analysis(str(input_file), str(output_dir))
 
     # Infer feature names from data shape
@@ -90,8 +94,9 @@ def run_one_dataset(dataset_filename: str) -> str:
         feature_names=feature_names,
         output_dir=str(output_dir),
         num_runs=NUM_RUNS,
-        use_cv=USE_CV,
-        n_splits=N_SPLITS,
+        use_validation=USE_VALIDATION,
+        start_run=start_run,
+        end_run=end_run,
     )
 
     # Format elapsed time
@@ -102,6 +107,16 @@ def run_one_dataset(dataset_filename: str) -> str:
 
     with open(log_path, "a") as log:
         log.write(msg + "\n")
+        log.write(f"\n{'='*60}\n")
+        log.write(f"DATASET: {dataset_name}\n")
+        log.write(f"Original size: {sample.shape[0]} samples\n")
+        log.write(f"Features: {n_features}\n")
+        log.write(f"NaN handling method: drop rows (removes samples with any NaN values)\n")
+        log.write(f"Validation: {'Yes (80% Train, 20% Validation)' if USE_VALIDATION else 'No (100% Train)'}\n")
+        log.write(f"Number of runs: {NUM_RUNS}\n")
+        log.write(f"Bandwidths tested: {BANDWIDTHS}\n")
+        log.write(f"Total time: {h}h {m}m {s}s\n")
+        log.write(f"{'='*60}\n")
 
     return msg
 
@@ -124,7 +139,11 @@ def validate_and_list_datasets(names: list[str]) -> tuple[list[str], list[str]]:
     return existing, missing
 
 
-def main(workers: int | None):
+def main(
+    workers: int | None,
+    start_run: int = DEFAULT_START_RUN,
+    end_run: int | None = DEFAULT_END_RUN,
+):
     """Run parallel dataset processing with multiprocessing"""
     mp.set_start_method("spawn", force=True)
 
@@ -150,7 +169,7 @@ def main(workers: int | None):
     
     with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
         for ds in existing:
-            futures[ex.submit(run_one_dataset, ds)] = ds
+            futures[ex.submit(run_one_dataset, ds, start_run, end_run)] = ds
 
         # Collect results as they complete
         for fut in as_completed(futures):
@@ -195,5 +214,21 @@ if __name__ == "__main__":
         default=None,
         help="Number of parallel processes (default: ~half of CPU cores).",
     )
+    parser.add_argument(
+        "--start-run",
+        type=int,
+        default=DEFAULT_START_RUN,
+        help="First run index (1-based) to execute/resume.",
+    )
+    parser.add_argument(
+        "--end-run",
+        type=int,
+        default=DEFAULT_END_RUN,
+        help="Last run index (1-based, inclusive) to execute. Defaults to num_runs.",
+    )
     args = parser.parse_args()
-    main(args.workers)
+    if args.start_run < 1:
+        raise ValueError("--start-run must be >= 1")
+    if args.end_run is not None and args.end_run < args.start_run:
+        raise ValueError("--end-run must be >= --start-run")
+    main(args.workers, args.start_run, args.end_run)
