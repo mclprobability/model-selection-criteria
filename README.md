@@ -1,4 +1,4 @@
-# Validation Framework for Symbolic Regression
+# Comparative Analysis of Model Selection Criteria for Symbolic Regression Using Genetic Programming
 
 This is the validation framework used in the article "Comparative Analysis of Model Selection Criteria for Symbolic Regression Using Genetic Programming". The main idea is to calculate and compare different model selection metrics (MSE, RMSE, AIC, BIC, MDL, and PSM) on both training and validation sets to see how they differ and which ones actually help with model selection.
 
